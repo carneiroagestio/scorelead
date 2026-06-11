@@ -33,7 +33,7 @@ export default function OptionCard({ option, criterionId, selected, onSelect, co
       onClick={onSelect}
       className={[
         'drag-card flex items-center justify-between gap-2 rounded-lg border px-3 select-none transition-all',
-        compact ? 'py-1.5 text-sm' : 'py-2.5',
+        compact ? 'py-2 text-sm w-full' : 'py-2.5',
         selected
           ? 'border-indigo-400 bg-indigo-50 text-indigo-800'
           : 'border-slate-200 bg-white hover:border-indigo-300 hover:bg-indigo-50/50',

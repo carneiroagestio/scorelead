@@ -211,7 +211,12 @@ export default function Calculator() {
             {sortedCriteria.map((criterion) => {
               const selectedOptionId = selections[criterion.id];
               const selectedOption = criterion.options.find((o) => o.id === selectedOptionId);
-              const sortedOptions = [...criterion.options].sort((a, b) => a.order - b.order);
+              // Maior pontuação primeiro; red flags sempre por último
+              const sortedOptions = [...criterion.options].sort((a, b) => {
+                if (a.isKnockout !== b.isKnockout) return a.isKnockout ? 1 : -1;
+                if (b.points !== a.points) return b.points - a.points;
+                return a.order - b.order;
+              });
 
               return (
                 <div
@@ -234,7 +239,7 @@ export default function Calculator() {
                     </div>
                   </div>
 
-                  <div className="p-3 flex flex-wrap gap-2">
+                  <div className="p-3 flex flex-col gap-1.5">
                     {sortedOptions.map((option) => (
                       <OptionCard
                         key={option.id}
