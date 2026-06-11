@@ -1,6 +1,22 @@
 import { useEffect, useState, useMemo } from 'react';
+import type { ReactNode, HTMLAttributes } from 'react';
 import { useParams, Link } from 'react-router-dom';
 import { nanoid } from 'nanoid';
+import {
+  DndContext,
+  closestCenter,
+  PointerSensor,
+  useSensor,
+  useSensors,
+  type DragEndEvent,
+} from '@dnd-kit/core';
+import {
+  SortableContext,
+  verticalListSortingStrategy,
+  useSortable,
+  arrayMove,
+} from '@dnd-kit/sortable';
+import { CSS } from '@dnd-kit/utilities';
 import {
   Plus,
   Trash2,
@@ -10,11 +26,38 @@ import {
   AlertTriangle,
   ChevronDown,
   ChevronRight,
+  GripVertical,
 } from 'lucide-react';
 
 import type { Company, Criterion, Option, Tier, SDR } from '../types';
 import { getCompany, updateCompany, listSDRs, createSDR, deleteSDR } from '../lib/db';
 import AdminHeader from '../components/AdminHeader';
+
+// Wrapper sortable: aplica transform/transition no card e entrega as props
+// da alça de arrasto via render prop, para o input de label continuar editável.
+function SortableCard({
+  id,
+  children,
+}: {
+  id: string;
+  children: (handleProps: HTMLAttributes<HTMLElement>) => ReactNode;
+}) {
+  const { attributes, listeners, setNodeRef, transform, transition, isDragging } = useSortable({ id });
+  return (
+    <div
+      ref={setNodeRef}
+      style={{
+        transform: CSS.Transform.toString(transform),
+        transition,
+        opacity: isDragging ? 0.5 : 1,
+        zIndex: isDragging ? 10 : undefined,
+        position: 'relative',
+      }}
+    >
+      {children({ ...attributes, ...listeners } as HTMLAttributes<HTMLElement>)}
+    </div>
+  );
+}
 
 export default function AdminCompany() {
   const { companyId } = useParams<{ companyId: string }>();
@@ -27,6 +70,9 @@ export default function AdminCompany() {
   const [expandedCriteria, setExpandedCriteria] = useState<Record<string, boolean>>({});
   const [newSDRName, setNewSDRName] = useState('');
   const [addingSDR, setAddingSDR] = useState(false);
+
+  // Arrasto só inicia após 5px de movimento — cliques nos inputs seguem normais
+  const dndSensors = useSensors(useSensor(PointerSensor, { activationConstraint: { distance: 5 } }));
 
   useEffect(() => {
     Promise.all([getCompany(companyId!), listSDRs(companyId!)]).then(([c, s]) => {
@@ -117,6 +163,17 @@ export default function AdminCompany() {
     if (!company) return;
     const criteria = company.criteria.map((c) => (c.id === id ? { ...c, ...patch } : c));
     update({ criteria });
+  }
+
+  function handleCriteriaDragEnd(event: DragEndEvent) {
+    const { active, over } = event;
+    if (!company || !over || active.id === over.id) return;
+    const sorted = [...company.criteria].sort((a, b) => a.order - b.order);
+    const oldIndex = sorted.findIndex((c) => c.id === active.id);
+    const newIndex = sorted.findIndex((c) => c.id === over.id);
+    if (oldIndex === -1 || newIndex === -1) return;
+    const reordered = arrayMove(sorted, oldIndex, newIndex).map((c, i) => ({ ...c, order: i }));
+    update({ criteria: reordered });
   }
 
   // ─── Options ─────────────────────────────────────────────────────────────────
@@ -262,12 +319,30 @@ export default function AdminCompany() {
             </button>
           </div>
 
+          <DndContext
+            sensors={dndSensors}
+            collisionDetection={closestCenter}
+            onDragEnd={handleCriteriaDragEnd}
+          >
+          <SortableContext
+            items={sortedCriteria.map((c) => c.id)}
+            strategy={verticalListSortingStrategy}
+          >
           {sortedCriteria.map((criterion) => {
             const isExpanded = expandedCriteria[criterion.id] !== false;
             return (
-              <div key={criterion.id} className="bg-white rounded-xl border border-slate-200 overflow-hidden">
+              <SortableCard key={criterion.id} id={criterion.id}>
+              {(handleProps) => (
+              <div className="bg-white rounded-xl border border-slate-200 overflow-hidden">
                 {/* Criterion header */}
                 <div className="flex items-center gap-2 px-4 py-3 bg-slate-50 border-b border-slate-100">
+                  <span
+                    {...handleProps}
+                    className="text-slate-300 hover:text-slate-500 cursor-grab active:cursor-grabbing touch-none"
+                    title="Arraste para reordenar"
+                  >
+                    <GripVertical size={16} />
+                  </span>
                   <button
                     onClick={() =>
                       setExpandedCriteria((prev) => ({ ...prev, [criterion.id]: !isExpanded }))
@@ -365,8 +440,12 @@ export default function AdminCompany() {
                   </div>
                 )}
               </div>
+              )}
+              </SortableCard>
             );
           })}
+          </SortableContext>
+          </DndContext>
         </div>
 
         {/* Right column: Tiers + SDRs */}
