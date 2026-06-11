@@ -53,55 +53,53 @@ export function generateExportText(params: {
   const date = now.toLocaleDateString('pt-BR');
   const time = now.toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' });
 
+  // Sem alinhamento por colunas: o texto vai para CRM/WhatsApp/e-mail,
+  // onde fontes proporcionais quebram qualquer padding.
   const lines: string[] = [
     `SCORE LEAD — ${companyName}`,
-    `SDR: ${sdrName}`,
+    '',
     `Lead: ${leadName || '(não informado)'}`,
+    `SDR: ${sdrName}`,
     `Data: ${date} ${time}`,
     '',
-    'CRITÉRIOS',
+    'RESULTADO',
   ];
 
-  const maxCriterionLen = Math.max(...criteria.map((c) => c.label.length), 20);
-  const maxOptionLen = Math.max(
-    ...criteria.map((c) => {
-      const sel = selections[c.id];
-      const opt = c.options.find((o) => o.id === sel);
-      return opt ? opt.label.length : 14;
-    }),
-    20,
-  );
-
-  for (const criterion of criteria) {
-    const selectedId = selections[criterion.id];
-    const option = criterion.options.find((o) => o.id === selectedId);
-    const pad = maxCriterionLen + 2;
-    const optPad = maxOptionLen + 2;
-    if (option) {
-      const criterionPad = criterion.label.padEnd(pad, '.');
-      const optionPad = option.label.padEnd(optPad, '.');
-      const sign = option.points >= 0 ? '+' : '';
-      lines.push(`- ${criterionPad} ${optionPad} ${sign}${option.points}`);
-    } else {
-      lines.push(`- ${criterion.label.padEnd(pad, '.')} (não preenchido)`);
-    }
-  }
-
-  lines.push('');
-  lines.push(`PONTUAÇÃO: ${result.totalPoints} / ${result.maxPoints}  (${result.percent}%)`);
-
   if (result.disqualified) {
-    lines.push('RESULTADO: DESQUALIFICADO');
+    lines.push('Classificação: DESQUALIFICADO');
     if (result.knockoutOptionLabel) {
-      lines.push(`MOTIVO: ${result.knockoutOptionLabel} (red flag)`);
+      lines.push(`Motivo: ${result.knockoutOptionLabel} (red flag)`);
     }
   } else if (result.tier) {
-    lines.push(`CLASSIFICAÇÃO: ${result.tier.label.toUpperCase()}`);
-    if (result.tier.action) {
-      lines.push(`AÇÃO RECOMENDADA: ${result.tier.action}`);
-    }
+    lines.push(`Classificação: ${result.tier.label.toUpperCase()}`);
   } else {
-    lines.push('CLASSIFICAÇÃO: (sem faixa definida para este percentual)');
+    lines.push('Classificação: (sem faixa definida para este percentual)');
+  }
+
+  lines.push(`Pontuação: ${result.totalPoints}/${result.maxPoints} (${result.percent}%)`);
+
+  if (!result.disqualified && result.tier?.action) {
+    lines.push(`Ação recomendada: ${result.tier.action}`);
+  }
+
+  const sortedCriteria = [...criteria].sort((a, b) => a.order - b.order);
+  const filled = sortedCriteria.filter((c) => selections[c.id]).length;
+  if (filled < sortedCriteria.length) {
+    lines.push(`Atenção: avaliação incompleta (${filled}/${sortedCriteria.length} critérios)`);
+  }
+
+  lines.push('', 'CRITÉRIOS');
+
+  for (const criterion of sortedCriteria) {
+    const selectedId = selections[criterion.id];
+    const option = criterion.options.find((o) => o.id === selectedId);
+    if (option) {
+      const sign = option.points >= 0 ? '+' : '';
+      const flag = option.isKnockout ? ' — RED FLAG' : '';
+      lines.push(`• ${criterion.label}: ${option.label} (${sign}${option.points})${flag}`);
+    } else {
+      lines.push(`• ${criterion.label}: (não preenchido)`);
+    }
   }
 
   return lines.join('\n');
