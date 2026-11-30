@@ -1,0 +1,242 @@
+# Claude em comentários e reviews.
+#
+# O job "gate" não tem concurrency: ele só descarta corpo vazio (ou só com
+# espaços) antes de alguém entrar na fila. O job "claude" é que concorre,
+# um grupo por PR/issue, sem cancelar o que já está rodando. A fila do
+# GitHub guarda um único pendente, então o prompt manda recuperar os
+# comentários que a rajada descartou.
+#
+# allowed_bots nunca é "*": recebe só o login do bot que passou no filtro.
+# claude e claude[bot] não disparam.
+
+name: Claude
+
+on:
+  issue_comment:
+    types: [created]
+  pull_request_review_comment:
+    types: [created]
+  pull_request_review:
+    types: [submitted]
+  issues:
+    types: [opened]
+
+permissions: {}
+
+jobs:
+  gate:
+    name: Filtrar corpo vazio
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      proceed: ${{ steps.trim.outputs.proceed }}
+      allowed_bots: ${{ steps.trim.outputs.allowed_bots }}
+    # Humano em PR dispara com ou sem @claude. Bot (login em [bot] ou
+    # user.type == Bot) só dispara se o corpo contém @claude. Issue que
+    # não é PR só dispara com @claude, no comentário ou na abertura.
+    if: |
+      github.actor != 'claude' &&
+      github.actor != 'claude[bot]' &&
+      (
+        (
+          github.event_name == 'issue_comment' &&
+          github.event.issue.pull_request != null &&
+          github.event.comment.user.login != 'claude' &&
+          github.event.comment.user.login != 'claude[bot]' &&
+          (
+            (
+              !endsWith(github.event.comment.user.login, '[bot]') &&
+              github.event.comment.user.type != 'Bot'
+            ) ||
+            contains(github.event.comment.body || '', '@claude')
+          )
+        ) ||
+        (
+          github.event_name == 'pull_request_review_comment' &&
+          github.event.comment.user.login != 'claude' &&
+          github.event.comment.user.login != 'claude[bot]' &&
+          (
+            (
+              !endsWith(github.event.comment.user.login, '[bot]') &&
+              github.event.comment.user.type != 'Bot'
+            ) ||
+            contains(github.event.comment.body || '', '@claude')
+          )
+        ) ||
+        (
+          github.event_name == 'pull_request_review' &&
+          github.event.review.user.login != 'claude' &&
+          github.event.review.user.login != 'claude[bot]' &&
+          (
+            (
+              !endsWith(github.event.review.user.login, '[bot]') &&
+              github.event.review.user.type != 'Bot'
+            ) ||
+            contains(github.event.review.body || '', '@claude')
+          )
+        ) ||
+        (
+          github.event_name == 'issue_comment' &&
+          github.event.issue.pull_request == null &&
+          github.event.comment.user.login != 'claude' &&
+          github.event.comment.user.login != 'claude[bot]' &&
+          contains(github.event.comment.body || '', '@claude')
+        ) ||
+        (
+          github.event_name == 'issues' &&
+          github.event.action == 'opened' &&
+          github.event.issue.user.login != 'claude' &&
+          github.event.issue.user.login != 'claude[bot]' &&
+          (
+            contains(github.event.issue.body || '', '@claude') ||
+            contains(github.event.issue.title || '', '@claude')
+          )
+        )
+      )
+    steps:
+      - name: Descartar corpo vazio
+        id: trim
+        shell: bash
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          IS_PR: ${{ github.event_name == 'pull_request_review' || github.event_name == 'pull_request_review_comment' || github.event.issue.pull_request != null }}
+          GITHUB_ACTOR: ${{ github.actor }}
+          COMMENT_BODY: ${{ github.event.comment.body }}
+          COMMENT_LOGIN: ${{ github.event.comment.user.login }}
+          COMMENT_TYPE: ${{ github.event.comment.user.type }}
+          REVIEW_BODY: ${{ github.event.review.body }}
+          REVIEW_LOGIN: ${{ github.event.review.user.login }}
+          REVIEW_TYPE: ${{ github.event.review.user.type }}
+          ISSUE_BODY: ${{ github.event.issue.body }}
+          ISSUE_TITLE: ${{ github.event.issue.title }}
+          ISSUE_LOGIN: ${{ github.event.issue.user.login }}
+          ISSUE_TYPE: ${{ github.event.issue.user.type }}
+        run: |
+          # Corpo e login só entram por variável de ambiente.
+          case "$EVENT_NAME" in
+            pull_request_review)
+              BODY=$REVIEW_BODY
+              ACTOR_LOGIN=$REVIEW_LOGIN
+              ACTOR_TYPE=$REVIEW_TYPE
+              ;;
+            issues)
+              BODY=$ISSUE_BODY
+              TITLE=$ISSUE_TITLE
+              ACTOR_LOGIN=$ISSUE_LOGIN
+              ACTOR_TYPE=$ISSUE_TYPE
+              ;;
+            issue_comment | pull_request_review_comment)
+              BODY=$COMMENT_BODY
+              ACTOR_LOGIN=$COMMENT_LOGIN
+              ACTOR_TYPE=$COMMENT_TYPE
+              ;;
+            *)
+              BODY=
+              TITLE=
+              ACTOR_LOGIN=
+              ACTOR_TYPE=
+              ;;
+          esac
+          TITLE=${TITLE-}
+
+          ACTOR_LOGIN=$(printf '%s' "$ACTOR_LOGIN" | tr -d '\n\r')
+          GITHUB_ACTOR=$(printf '%s' "$GITHUB_ACTOR" | tr -d '\n\r')
+
+          LC_ALL=C
+          trimmed=$BODY
+          trimmed="${trimmed#"${trimmed%%[![:space:]]*}"}"
+          trimmed="${trimmed%"${trimmed##*[![:space:]]}"}"
+
+          mentions=false
+          case "$BODY" in
+            *'@claude'*) mentions=true ;;
+          esac
+          if [ "$EVENT_NAME" = "issues" ]; then
+            case "$TITLE" in
+              *'@claude'*) mentions=true ;;
+            esac
+          fi
+
+          proceed=false
+          allowed_bots=
+          if [ -n "$trimmed" ] \
+            && [ "$ACTOR_LOGIN" != "claude" ] \
+            && [ "$ACTOR_LOGIN" != "claude[bot]" ] \
+            && [ "$GITHUB_ACTOR" != "claude" ] \
+            && [ "$GITHUB_ACTOR" != "claude[bot]" ]; then
+            is_bot=false
+            login_without_suffix="${ACTOR_LOGIN%"[bot]"}"
+            if [ "$ACTOR_TYPE" = "Bot" ] || [ "$login_without_suffix" != "$ACTOR_LOGIN" ]; then
+              is_bot=true
+            fi
+            if [ "$is_bot" = false ]; then
+              if [ "$IS_PR" = "true" ] || [ "$mentions" = true ]; then
+                proceed=true
+              fi
+            elif [ "$mentions" = true ] && [ -n "$ACTOR_LOGIN" ] && [ "$ACTOR_LOGIN" != "*" ]; then
+              # Um único login, o do bot que passou. Nunca "*".
+              proceed=true
+              allowed_bots=$ACTOR_LOGIN
+            fi
+          fi
+
+          {
+            printf 'proceed=%s\n' "$proceed"
+            printf 'allowed_bots=%s\n' "$allowed_bots"
+          } >> "$GITHUB_OUTPUT"
+
+  claude:
+    name: Claude
+    needs: gate
+    if: needs.gate.result == 'success' && needs.gate.outputs.proceed == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    concurrency:
+      group: claude-${{ github.event.pull_request.number || github.event.issue.number || github.run_id }}
+      cancel-in-progress: false
+    permissions:
+      contents: write
+      pull-requests: write
+      issues: write
+      id-token: write
+      actions: read
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v6
+        with:
+          fetch-depth: 1
+
+      - name: Checkout da branch do pull request
+        if: |
+          github.event_name == 'pull_request_review' ||
+          github.event_name == 'pull_request_review_comment' ||
+          github.event.issue.pull_request != null
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR_NUMBER: ${{ github.event.pull_request.number || github.event.issue.number }}
+        run: |
+          gh pr checkout "$PR_NUMBER"
+
+      - name: Claude
+        uses: anthropics/claude-code-action@v1
+        with:
+          claude_code_oauth_token: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
+          allowed_bots: ${{ needs.gate.outputs.allowed_bots }}
+          claude_args: '--allowedTools "Bash(gh *),Bash(git *),Read,Grep,Glob,Edit,Write"'
+          prompt: |
+            Repositório: ${{ github.repository }}
+            Evento: ${{ github.event_name }}
+            Ação: ${{ github.event.action }}
+            Número: ${{ github.event.pull_request.number || github.event.issue.number }}
+            Autor: ${{ github.actor }}
+            Id do comentário ou review: ${{ github.event.comment.id || github.event.review.id || '' }}
+
+            Responda ao comentário ou review que disparou esta execução. Se o evento for a abertura de uma issue, o pedido está no corpo (ou no título) da issue.
+
+            Responda também a todos os comentários e reviews que ficaram sem resposta sua desde a sua última resposta neste pull request ou issue:
+            - comentários e reviews de humanos, com ou sem @claude
+            - comentários e reviews de bots somente quando o corpo menciona @claude
+
+            Ignore bots que não mencionaram @claude. Ignore comentários do usuário claude e do claude[bot]. Uma rajada de eventos deixa só o último na fila: se um comentário humano, ou de bot que mencionou @claude, ainda não foi coberto por uma resposta sua, responda a ele mesmo que tenha chegado enquanto uma execução anterior ainda estava rodando. Não repita uma resposta que você já publicou.
+
+            Leia a thread com o gh CLI antes de responder (GH_TOKEN já é o token da GitHub App). Publique cada resposta no mesmo pull request ou issue, no fio correspondente: resposta ao comentário de review quando houver id de comentário, ou comentário no PR/issue nos outros casos. Se o pedido for alteração de código, em pull request a branch já é a do PR: faça o commit nela e dê push. Em issue, crie uma branch nova e abra um pull request. Não dê push na branch padrão.
